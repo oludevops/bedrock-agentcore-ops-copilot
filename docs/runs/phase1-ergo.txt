@@ -1,0 +1,13 @@
+MODEL: us.amazon.ergo-1.0
+stopReason: tool_use | usage: {'inputTokens': 137, 'outputTokens': 87, 'totalTokens': 224, 'cacheReadInputTokens': 0, 'cacheWriteInputTokens': 0}
+  -> calling get_service_health {'service': 'checkout'}
+  -> calling get_service_health {'service': 'search'}
+stopReason: end_turn | usage: {'inputTokens': 281, 'outputTokens': 356, 'totalTokens': 637, 'cacheReadInputTokens': 0, 'cacheWriteInputTokens': 0}
+**Checkout appears unhealthy**, especially compared with search:
+
+| Service | Error rate | p95 latency |
+|---|---:|---:|
+| **Checkout** | **12%** | **2,300 ms** |
+| Search | 0.1% | 180 ms |
+
+Checkout’s error rate is **120× higher**, and its p95 latency is about **13× higher** than search’s.

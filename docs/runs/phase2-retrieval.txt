@@ -1,0 +1,4 @@
+QUERY: checkout returning 500s right after a release
+0.748 checkout-5xx-after-deploy.md
+    # Runbook: Service returning 5xx errors after a deploy  **Applies to:** any customer-facing microservice deployed through GitOps (Argo CD) on Kubernetes, for ex 
+
