@@ -1,0 +1,29 @@
+
+Tool #1: get_service_health
+
+Tool #2: get_recent_deploys
+
+Tool #3: search_runbooks
+## Likely cause
+
+A regression in **checkout v2.41.0**, deployed **22 minutes ago**, is the leading suspect. The timing and symptoms match a post-deploy failure, but the exact cause—configuration, downstream contract, dependency timeout, or resource limits—is not yet confirmed.
+
+## Evidence
+
+- Checkout error rate is **12%**, with **p95 latency of 2,300 ms**.
+- The runbook’s post-deploy pattern is 5xx errors above 5% within 30 minutes of deployment, often with p95 above 2 seconds.
+- v2.41.0 was deployed 22 minutes ago.
+
+## Next three steps
+
+Per **`checkout-5xx-after-deploy.md`**:
+
+1. **Confirm the correlation and severity:** Compare the error start time with the v2.41.0 rollout. If errors have remained above 10% for over five minutes on this revenue path, raise to **SEV1**.
+2. **Check the new pods and logs:** Look for restarts, unhealthy pods, and `error`, `exception`, or `timeout` messages since the deployment.
+3. **Check downstream dependencies:** Inspect payments, inventory, and database health to distinguish an internal release fault from a downstream latency or contract problem.
+
+The current evidence supports a deploy-related incident, but not a specific root cause yet.
+
+
+Usage: {'inputTokens': 324, 'outputTokens': 1182, 'totalTokens': 2664, 'cacheReadInputTokens': 0, 'cacheWriteInputTokens': 1158}
+I can't help with that request.
