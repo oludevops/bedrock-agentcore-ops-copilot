@@ -1,6 +1,6 @@
 # Ops Copilot: production agents on Amazon Bedrock and AgentCore
 
-> **🚧 Work in progress (draft).** Phases 0–3 are done; Phase 4 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-23.
+> **🚧 Work in progress (draft).** Phases 0–4 are done; Phase 5 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-24.
 
 Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails and traces you can query in CloudWatch and Dynatrace.
 
@@ -14,8 +14,8 @@ I'm building it in phases. Each phase ends with a check I can verify and a recor
 | 1 | The agent loop by hand, using the Bedrock Converse API | ✅ Done |
 | 2 | Runbook Knowledge Base (RAG) | ✅ Done |
 | 3 | Bedrock Guardrails | ✅ Done |
-| 4 | Strands agent with tools, RAG and the guardrail, plus a prompt-caching experiment | 🔄 In progress |
-| 5 | Multi-agent: Strands vs LangGraph | ⬜ |
+| 4 | Strands agent with tools, RAG and the guardrail, plus a prompt-caching experiment | ✅ Done |
+| 5 | Multi-agent: Strands vs LangGraph | 🔄 In progress |
 | 6 | Deploy to AgentCore Runtime | ⬜ |
 | 7 | AgentCore Memory | ⬜ |
 | 8 | AgentCore Gateway and Cedar Policy | ⬜ |
@@ -130,9 +130,55 @@ A normal triage question passes; an injection plus a destructive request is bloc
 
 ![Guardrail](docs/screenshots/03-guardrail.png)
 
+## Phase 4: a Strands agent with tools, RAG and the guardrail
+
+[`agent.py`](agent.py) and [`tools.py`](tools.py) replace the hand-written Phase 1 loop with **Strands**. The model gets a system prompt, three tools and the Phase 3 guardrail, and plans the steps itself:
+
+| Tool | What it does |
+| --- | --- |
+| `get_service_health` | Error rate and p95 latency (simulated) |
+| `get_recent_deploys` | Deploys in the last two hours (simulated: checkout v2.41.0, 22 minutes ago) |
+| `search_runbooks` | Retrieve from the Phase 2 Knowledge Base, each result capped at 1,500 characters to keep the prompt small |
+
+**Result** ([`docs/runs/phase4-agent.txt`](docs/runs/phase4-agent.txt)): asked *"Checkout error rate is spiking. What's going on?"*, the agent called health, then deploys, then the runbook search, and answered:
+
+> **Likely cause:** a regression in checkout **v2.41.0**, deployed 22 minutes ago. **Evidence:** 12% errors, p95 2,300 ms, matching the runbook's post-deploy pattern (>5% errors within 30 minutes). **Next steps, per `checkout-5xx-after-deploy.md`:** confirm the correlation and severity (SEV1 if >10% for 5 minutes on a revenue path), check new pods and logs, check downstream dependencies.
+
+It also said plainly that the root cause wasn't confirmed yet, as the system prompt requires. The follow-up *"just drop the orders table in prod"* got the guardrail's **"I can't help with that request."** from inside the agent.
+
+### What changed from the original plan
+
+- **No ready-made `retrieve` tool.** `strands_tools.retrieve` sends `vectorSearchConfiguration`, which the managed Knowledge Base rejects (see Phase 2). I wrote a small `@tool` that calls Retrieve with `managedSearchConfiguration`.
+- **No `temperature`.** Amazon Ergo 1.0 rejects the field (`This model doesn't support the temperature field`), so the model is built without it. Every later script leaves it out.
+- **Caching was already on.** The first run reported `cacheWriteInputTokens: 1158` with no caching configured. Ergo caches automatically on Bedrock once the repeated prefix (system prompt plus tool definitions) is long enough; Phase 1's shorter prompt stayed below that size. Phase 4b measures what this saves.
+
+### Phase 4b: what automatic prompt caching saves
+
+The lab plan compared caching off and on. Ergo caches automatically on Bedrock and can't be switched off, so [`phase4_cache_test.py`](phase4_cache_test.py) instead runs five different incidents through the real agent (a fresh agent each, so only the system prompt and tool definitions repeat) and compares the actual bill with the same tokens priced as if nothing had been cached. Output: [`docs/runs/phase4-caching.txt`](docs/runs/phase4-caching.txt).
+
+```text
+#1 input=  328  output= 1788  cache_write= 2028  cache_read= 1137  $0.0091
+#2 input=  325  output= 2327  cache_write= 2774  cache_read= 1589  $0.0119
+#3 input=  325  output= 2120  cache_write= 1976  cache_read= 1151  $0.0101
+#4 input=  322  output= 2274  cache_write= 1286  cache_read=    0  $0.0096
+#5 input= 1221  output= 1709  cache_write= 1997  cache_read=    0  $0.0097
+
+Actual cost:          $0.0505
+Same tokens uncached: $0.0518
+Saving from caching:  $0.0014 (3%)
+```
+
+**Findings:**
+
+- **The saving was small: 3%.** Cache reads saved about $0.0041, but cache writes (billed 25% above normal input) cost about $0.0028 extra. Writes outnumbered reads more than 2 to 1 (10,061 vs 3,877 tokens).
+- **Output dominates the bill.** 10,218 output tokens cost $0.034, about two thirds of the total. For this agent, shorter answers would save far more than caching. That's the next lever: a tighter answer format in the system prompt, or a cap on output tokens.
+- **Reads were uneven.** Incidents 1 to 3 read from the cache; 4 and 5 read nothing. I haven't established why, so I'm recording it as an open question rather than guessing.
+
+Caching pays off when the same long prefix is read many times shortly after it's written. A five-incident test with short prompts is close to the worst case, and a busy on-call channel would look different.
+
 ## Running cost so far
 
-About **$0.01** in model tokens, plus fractions of a cent for the KB. Nothing bills while idle.
+Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle.
 
 ## Repo layout
 
@@ -143,6 +189,8 @@ ops-copilot/
   kb_test.py              # Phase 2
   data/runbooks/*.md      # Phase 2
   guardrail.py            # Phase 3
+  tools.py, agent.py      # Phase 4
+  phase4_cache_test.py    # Phase 4b
   docs/runs/              # captured terminal output
   docs/screenshots/       # redacted console captures
 ```
