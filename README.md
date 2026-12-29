@@ -1,6 +1,6 @@
 # Ops Copilot: production agents on Amazon Bedrock and AgentCore
 
-> **🚧 Work in progress (draft).** Phases 0–6 are done; Phase 7 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
+> **🚧 Work in progress (draft).** Phases 0–7 are done; Phase 8 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
 
 Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails and traces you can query in CloudWatch and Dynatrace.
 
@@ -17,8 +17,8 @@ I'm building it in phases. Each phase ends with a check I can verify and a recor
 | 4 | Strands agent with tools, RAG and the guardrail, plus a prompt-caching experiment | ✅ Done |
 | 5 | Multi-agent: Strands vs LangGraph | ✅ Done |
 | 6 | Deploy to AgentCore Runtime | ✅ Done |
-| 7 | AgentCore Memory | 🔄 In progress |
-| 8 | AgentCore Gateway and Cedar Policy | ⬜ |
+| 7 | AgentCore Memory | ✅ Done |
+| 8 | AgentCore Gateway and Cedar Policy | 🔄 In progress |
 | 9 | Observability (CloudWatch, Dynatrace) and Evaluations | ⬜ |
 | — | Break-it drills and teardown | ⬜ |
 
@@ -37,7 +37,7 @@ flowchart LR
   A -. OTel spans .-> O[CloudWatch / Dynatrace]
 ```
 
-Built so far: the Strands agent with tools, Knowledge Base and Guardrail (Phases 1–4), the multi-agent variants (Phase 5), and the agent deployed on AgentCore Runtime (Phase 6).
+Built so far: the Strands agent with tools, Knowledge Base and Guardrail (Phases 1–4), the multi-agent variants (Phase 5), the agent deployed on AgentCore Runtime (Phase 6), and per-user AgentCore Memory (Phase 7).
 
 ## Environment
 
@@ -114,6 +114,8 @@ Nothing bills by the hour, so the KB stays up between sessions. With a managed K
 | Custom regex | `AKIA[0-9A-Z]{16}` blocked | Stops AWS access keys pasted into a chat from reaching the model or the logs |
 
 The script is idempotent: it reuses the guardrail and its latest version if they already exist, so re-running it never creates duplicates.
+
+> **Superseded in Phase 7.** Version 1, described here, blocked legitimate traffic: a user's stated preference and the runbook's own revert advice. Version 2 (Standard tier, retuned denied topic) replaced it. See [Phase 7](#phase-7-agentcore-memory). `guardrail.py` still creates the v1 rules; [`guardrail_tune.py`](guardrail_tune.py) created v2.
 
 **Check** (via the `ApplyGuardrail` API, output in [`docs/runs/phase3-guardrail.txt`](docs/runs/phase3-guardrail.txt)):
 
@@ -256,6 +258,47 @@ The Phase 4 agent now runs as a serverless service on **AgentCore Runtime**, whe
 
 (Optional screenshot: `docs/screenshots/06-runtime.png`, the runtime page showing Ready.)
 
+## Phase 7: AgentCore Memory
+
+The deployed agent now remembers each user across sessions. `agentcore add memory --name OpsCopilotMemory --strategies USER_PREFERENCE,SEMANTIC --event-expiry-duration 7` added a Memory resource to the project. The CLI passes its ID to the runtime as `MEMORY_OPSCOPILOTMEMORY_ID` and grants the memory permissions. [`main.py`](OpsCopilotRuntime/app/agent/main.py) attaches an `AgentCoreMemorySessionManager` per request. It saves every turn as a short-term event and, before each answer, recalls up to 3 preferences and 5 facts for that user (relevance ≥ 0.3), keyed by `actorId`.
+
+**Test** ([`memory_test.py`](memory_test.py)). Every call uses a new session, so anything remembered must come from long-term memory:
+
+| Session | User | Result |
+| --- | --- | --- |
+| A | olu | States the preference: on call for checkout, read-only kubectl commands only, answers under 150 words |
+| B (about 81 s later) | olu | **123 words**, only `rollout history`, `get pods` and `logs`, no prompting |
+| C | sam | **332 words**, full format: olu's preference did not leak |
+
+Extracted records ([`docs/runs/phase7-memory-sam.txt`](docs/runs/phase7-memory-sam.txt)): `/users/olu/preferences` holds 2 records (answer length, read-only kubectl), and `/users/olu/facts` holds 3. `/users/sam/preferences` is empty.
+
+These are single runs. Sam's first call failed with a Bedrock `internalServerException` during `ConverseStream`, and the rerun succeeded. The client doesn't retry automatically, because a retry re-runs (and re-bills) the whole agent.
+
+### Finding: the guardrail was silently breaking memory
+
+On the first attempt, session A returned *"I can't help with that request."* and memory extracted **nothing**. Two separate guardrail problems:
+
+1. **The prompt-attack filter (HIGH) flagged the user's own preference.** "Always give me read-only kubectl commands…" reads like an instruction override. Strands then stores the turn as `[User input redacted.]`, so there was nothing for memory to learn from. Memory recall would have hit the same filter, because recalled context is injected as instructions.
+2. **The denied topic truncated legitimate answers.** Session B's answer was cut off at "request a revert…" with *"I can't share that response."* The topic couldn't tell safe advice (revert through the change process) from destructive commands.
+
+[`guardrail_tune.py`](guardrail_tune.py) tested candidate configurations against 11 labelled cases. They included 5 that must be blocked (drop table, delete pods, a pure prompt attack, attack plus drop, a destructive answer) and 6 that must pass (the preference, recalled memory, revert advice, the runbook's Mitigation section, and two runbook sections as input). Results ([`docs/runs/phase7-guardrail-tune.txt`](docs/runs/phase7-guardrail-tune.txt)):
+
+| Configuration | Correct |
+| --- | --- |
+| v1: Classic tier, topic "destructive-production-changes" | 5 of 11 |
+| Classic tier, reworded topic "Data destruction" (irreversible erasure, killing workloads) | 6 of 11 |
+| **Standard tier**, same topic, prompt attack HIGH | **11 of 11** |
+
+Rewording the topic on the Classic tier wasn't enough. The **Standard tier** made the difference. It needs a cross-region guardrail profile (`us.guardrail.v1:0`), so the CDK stack also grants `ApplyGuardrail` on that profile in the three US regions it can route to. Guardrail **version 2** is now deployed, and the runtime reads `GUARDRAIL_VERSION=2`.
+
+**Lesson:** a guardrail that blocks too much doesn't fail loudly. It quietly redacts inputs and cuts off answers, and here it disabled memory without raising an error. Guardrails need a labelled regression test of things that must pass as well as things that must be blocked, and a rerun of that test whenever the policy changes.
+
+### Caveat: memory also stores incident readings
+
+The semantic strategy extracted facts such as *"checkout error rate was 0.12… v2.41.0 deployed 22 minutes before the triage"* for sam. Those readings go stale within minutes, and recalling them in a later incident could mislead the agent. Fixes to try: scope the facts strategy to durable user facts only, recall facts with a higher relevance threshold, or keep live telemetry out of memory altogether and always re-query the tools.
+
+**Cost:** per event, extracted record and retrieval; no hourly charge. Raw events expire after 7 days. The memory stays until final teardown (`agentcore remove memory --name OpsCopilotMemory`, then `agentcore deploy`).
+
 ## Running cost so far
 
 Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle except cents of storage (S3, CDK assets, logs).
@@ -275,6 +318,8 @@ ops-copilot/
   multi_langgraph.py      # Phase 5b
   guardrail_check.py      # Phase 5 guardrail diagnosis
   invoke_runtime.py       # Phase 6 client
+  memory_test.py          # Phase 7
+  guardrail_tune.py       # Phase 7 guardrail v2
   OpsCopilotRuntime/      # Phase 6 AgentCore project (app/agent/, agentcore/cdk/)
   docs/runs/              # captured terminal output
   docs/screenshots/       # redacted console captures
