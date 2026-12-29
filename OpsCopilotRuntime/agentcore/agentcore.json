@@ -35,8 +35,87 @@
   "credentials": [],
   "evaluators": [],
   "onlineEvalConfigs": [],
-  "agentCoreGateways": [],
-  "policyEngines": [],
+  "agentCoreGateways": [
+    {
+      "name": "OpsActions",
+      "protocolType": "MCP",
+      "targets": [
+        {
+          "name": "ops-actions",
+          "targetType": "lambda",
+          "toolDefinitions": [
+            {
+              "name": "create_incident_ticket",
+              "description": "Open an incident ticket",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "type": "string",
+                    "description": "SEV1, SEV2 or SEV3"
+                  },
+                  "summary": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "service",
+                  "severity",
+                  "summary"
+                ]
+              }
+            },
+            {
+              "name": "restart_service",
+              "description": "Restart a service deployment in an environment",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "string"
+                  },
+                  "environment": {
+                    "type": "string",
+                    "description": "dev, staging or prod"
+                  }
+                },
+                "required": [
+                  "service",
+                  "environment"
+                ]
+              }
+            }
+          ],
+          "compute": {
+            "host": "Lambda",
+            "implementation": {
+              "language": "Python",
+              "path": "gateway",
+              "handler": "lambda_function.lambda_handler"
+            },
+            "pythonVersion": "PYTHON_3_13",
+            "timeout": 30
+          }
+        }
+      ],
+      "authorizerType": "AWS_IAM",
+      "enableSemanticSearch": false,
+      "exceptionLevel": "NONE",
+      "policyEngineConfiguration": {
+        "policyEngineName": "OpsPolicy",
+        "mode": "ENFORCE"
+      }
+    }
+  ],
+  "policyEngines": [
+    {
+      "name": "OpsPolicy",
+      "policies": []
+    }
+  ],
   "configBundles": [],
   "harnesses": []
 }

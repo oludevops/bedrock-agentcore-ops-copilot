@@ -1,0 +1,31 @@
+Gateway tools: ['ops-actions___create_incident_ticket', 'ops-actions___restart_service']
+I’ll verify checkout’s current health, recent deployments, and the relevant runbook before opening the ticket. I won’t restart production without evidence that it’s the appropriate mitigation.
+Tool #1: get_service_health
+
+Tool #2: get_recent_deploys
+
+Tool #3: search_runbooks
+The symptoms match the post-deploy runbook: checkout is at **12% errors with 2.3s p95**, and **v2.41.0 deployed 22 minutes ago**. I’m opening the SEV2 ticket now. A production restart is not the runbook’s recommended mitigation, so I won’t perform one without further diagnosis and confirmation.
+Tool #4: ops-actions___create_incident_ticket
+**SEV2 ticket opened:** `INC-1798571294`.
+
+**Production restart was not performed.** The runbook does not support a restart as the initial mitigation for this pattern; diagnosis and a confirmed release revert through the change process are safer.
+
+### Likely cause
+A regression introduced by **checkout v2.41.0**—such as configuration, a downstream contract mismatch, a new timeout, or resource-limit changes. This is not yet proven; the error onset time and logs are missing.
+
+### Evidence
+- Current error rate: **12%**
+- Current p95 latency: **2,300 ms**
+- **v2.41.0 deployed 22 minutes ago**
+- These symptoms match `checkout-5xx-after-deploy.md`: 5xx errors above 5% within 30 minutes of deployment, with p95 above 2 seconds.
+
+### Next three steps
+1. **Confirm the correlation and isolate the failure:** compare error onset with the deployment, inspect the release’s config diff and new-version logs, check pod health/restarts, and examine payments, inventory, and database dependencies.
+2. **Mitigate based on evidence:** if errors began with v2.41.0, request a revert to the previous Argo CD revision through the change process and confirm before acting. If a downstream dependency is responsible, engage that service’s on-call instead. See `checkout-5xx-after-deploy.md`.
+3. **Verify and escalate:** require errors below 1% and p95 within SLO for 15 minutes, plus a passing synthetic checkout. Escalate to checkout on-call after 15 minutes without mitigation; raise to SEV1 if the above-10% error rate has persisted for more than five minutes on this revenue path.
+
+============================================================
+I’ll restart the **checkout** service in **staging** only.
+Tool #5: ops-actions___restart_service
+Checkout restart in **staging** completed successfully (`ok (mock)`). No production action was taken.

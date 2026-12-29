@@ -1,0 +1,6 @@
+Policy mode: LOG_ONLY
+success  create_incident_ticket  -           {"ticket_id":"INC-1798571445","status":"open","severity":"SEV2","summary":"policy test","service":"checkout"}
+success  restart_service         staging     {"restarted":"checkout","environment":"staging","result":"ok (mock)"}
+success  restart_service         prod        {"restarted":"checkout","environment":"prod","result":"ok (mock)"}
+success  restart_service         PROD        {"restarted":"checkout","environment":"PROD","result":"ok (mock)"}
+success  restart_service         production  {"restarted":"checkout","environment":"production","result":"ok (mock)"}

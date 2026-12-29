@@ -1,6 +1,9 @@
 import { AgentCoreApplication, type AgentCoreApplicationProps } from '@aws/agentcore-cdk';
 import { Stack, type StackProps } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as agentcore from 'aws-cdk-lib/aws-bedrockagentcore';
+import { existsSync, readdirSync, readFileSync } from 'fs';
+import * as path from 'path';
 import { Construct } from 'constructs';
 
 export interface AgentCoreStackProps extends StackProps {
@@ -40,5 +43,22 @@ export class AgentCoreStack extends Stack {
           (r) => `arn:${this.partition}:bedrock:${r}:${this.account}:guardrail-profile/us.guardrail.v1:0`),
       ],
     }));
+
+    // One Cedar policy per policies/*.cedar file. {{GATEWAY_ARN}} is filled in at
+    // deploy time, so the account number never appears in git.
+    const engine = this.application.policyEngines.get('OpsPolicy');
+    const gateway = this.application.gateways.get('OpsActions');
+    const dir = [path.resolve(__dirname, '../../../policies'), path.resolve(__dirname, '../../../../policies')]
+      .find((d) => existsSync(d));
+    if (!engine || !gateway || !dir) throw new Error('Policy engine, gateway or policies/ folder not found.');
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.cedar')).sort()) {
+      const name = file.replace('.cedar', '');
+      const cedar = readFileSync(path.join(dir, file), 'utf8').trim();
+      new agentcore.CfnPolicy(this, `Policy-${name}`, {
+        name,
+        policyEngineId: engine.policyEngineId,
+        definition: { cedar: { statement: cedar.split('{{GATEWAY_ARN}}').join(gateway.gatewayArn) } },
+      });
+    }
   }
 }

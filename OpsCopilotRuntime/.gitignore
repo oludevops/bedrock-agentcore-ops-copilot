@@ -24,3 +24,4 @@ agentcore/cdk/cdk.out/
 # Keep account IDs out of the public repo
 agentcore/aws-targets.json
 agentcore/.cli/
+policies/*.local

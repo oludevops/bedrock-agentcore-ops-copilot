@@ -1,0 +1,6 @@
+Policy mode: ENFORCE
+success  create_incident_ticket  -           {"ticket_id":"INC-1798572077","status":"open","severity":"SEV2","summary":"policy test","service":"checkout"}
+success  restart_service         staging     {"restarted":"checkout","environment":"staging","result":"ok (mock)"}
+error    restart_service         prod        Tool execution failed: Tool Execution Denied: Tool call not allowed due to policy enforcement [No policy applies to the request (denied by d
+error    restart_service         PROD        Tool execution failed: Tool Execution Denied: Tool call not allowed due to policy enforcement [No policy applies to the request (denied by d
+error    restart_service         production  Tool execution failed: Tool Execution Denied: Tool call not allowed due to policy enforcement [No policy applies to the request (denied by d

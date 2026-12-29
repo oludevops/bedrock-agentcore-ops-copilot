@@ -1,0 +1,9 @@
+Status: GENERATED  
+
+--- for: Allow everyone to use restart_service only when the environment is dev or staging.
+permit (principal, action == AgentCore::Action::"ops-actions___restart_service", resource == AgentCore::Gateway::"arn:aws:bedrock-agentcore:us-east-1:<account>:gateway/opscopilotruntime-default-opsactions-zyrlshrrjf")
+when { context.input.environment == "dev" || context.input.environment == "staging" };
+
+--- for: Allow everyone to use create_incident_ticket.
+permit (principal, action == AgentCore::Action::"ops-actions___create_incident_ticket", resource == AgentCore::Gateway::"arn:aws:bedrock-agentcore:us-east-1:<account>:gateway/opscopilotruntime-default-opsactions-zyrlshrrjf");
+    finding: {'type': 'ALLOW_ALL', 'description': 'Overly Permissive: The generated policy permits all actions for all principals. Confirm that unrestricted access is intended before applying this policy'}
