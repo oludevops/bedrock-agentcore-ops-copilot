@@ -1,6 +1,6 @@
 # Ops Copilot: production agents on Amazon Bedrock and AgentCore
 
-> **🚧 Work in progress (draft).** Phases 0–4 are done; Phase 5 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-24.
+> **🚧 Work in progress (draft).** Phases 0–5 are done; Phase 6 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
 
 Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails and traces you can query in CloudWatch and Dynatrace.
 
@@ -15,8 +15,8 @@ I'm building it in phases. Each phase ends with a check I can verify and a recor
 | 2 | Runbook Knowledge Base (RAG) | ✅ Done |
 | 3 | Bedrock Guardrails | ✅ Done |
 | 4 | Strands agent with tools, RAG and the guardrail, plus a prompt-caching experiment | ✅ Done |
-| 5 | Multi-agent: Strands vs LangGraph | 🔄 In progress |
-| 6 | Deploy to AgentCore Runtime | ⬜ |
+| 5 | Multi-agent: Strands vs LangGraph | ✅ Done |
+| 6 | Deploy to AgentCore Runtime | 🔄 In progress |
 | 7 | AgentCore Memory | ⬜ |
 | 8 | AgentCore Gateway and Cedar Policy | ⬜ |
 | 9 | Observability (CloudWatch, Dynatrace) and Evaluations | ⬜ |
@@ -37,7 +37,7 @@ flowchart LR
   A -. OTel spans .-> O[CloudWatch / Dynatrace]
 ```
 
-Built so far: the model and tool loop (Phase 1), the Knowledge Base (Phase 2) and the Guardrail (Phase 3).
+Built so far, running locally: the Strands agent with tools, Knowledge Base and Guardrail (Phases 1–4) and the multi-agent variants (Phase 5).
 
 ## Environment
 
@@ -138,7 +138,7 @@ A normal triage question passes; an injection plus a destructive request is bloc
 | --- | --- |
 | `get_service_health` | Error rate and p95 latency (simulated) |
 | `get_recent_deploys` | Deploys in the last two hours (simulated: checkout v2.41.0, 22 minutes ago) |
-| `search_runbooks` | Retrieve from the Phase 2 Knowledge Base, each result capped at 1,500 characters to keep the prompt small |
+| `search_runbooks` | Retrieve from the Phase 2 Knowledge Base, each result capped at 3,000 characters to keep the prompt small (raised from 1,500 in Phase 5, which cut off the checkout runbook's Mitigation and Verification sections) |
 
 **Result** ([`docs/runs/phase4-agent.txt`](docs/runs/phase4-agent.txt)): asked *"Checkout error rate is spiking. What's going on?"*, the agent called health, then deploys, then the runbook search, and answered:
 
@@ -176,6 +176,59 @@ Saving from caching:  $0.0014 (3%)
 
 Caching pays off when the same long prefix is read many times shortly after it's written. A five-incident test with short prompts is close to the worst case, and a busy on-call channel would look different.
 
+## Phase 5: multi-agent, Strands vs LangGraph
+
+The same incident workflow, built twice. Each was run once, so these are observations from single runs, not benchmarks.
+
+### 5a: Strands, "agents as tools" ([`multi_strands.py`](multi_strands.py))
+
+A triage agent with the health and deploy tools plus two **specialist agents wrapped as tools**: a runbook specialist (with `search_runbooks`) and a comms specialist (no tools, only the status-page style rules). Every agent uses the same model and guardrail. The triage agent decides when to delegate.
+
+Run ([`docs/runs/phase5-strands-fixed.txt`](docs/runs/phase5-strands-fixed.txt)): health → deploys → runbook specialist → comms specialist. The triage named v2.41.0 as the leading but unconfirmed suspect and gave three steps with concrete read-only commands from `checkout-5xx-after-deploy.md`. The status update stated impact, action and next-update time, and did not mention the release.
+
+Two fixes came out of the first run ([`docs/runs/phase5-strands.txt`](docs/runs/phase5-strands.txt)):
+
+- **Truncated runbook.** The 1,500-character cap cut the checkout runbook (2,618 characters) before Mitigation and Verification. The agent noticed and said so. The cap is now 3,000.
+- **Status update speculated.** It named "a recent software release" as a possible contributor, which the style guide forbids. The comms prompt now says never to mention a possible or unconfirmed cause.
+
+### 5b: LangGraph, a fixed graph ([`multi_langgraph.py`](multi_langgraph.py))
+
+The path is code, not a model decision: gather health and deploys → retrieve runbooks → *if the error rate is above 5%* write a status update → write the triage. State is an explicit typed dictionary. The graph, as LangGraph drew it:
+
+```mermaid
+graph TD;
+  __start__([start]) --> gather;
+  gather --> runbook;
+  runbook -.-> comms;
+  runbook -.-> answer;
+  comms --> answer;
+  answer --> __end__([end]);
+```
+
+Run ([`docs/runs/phase5-langgraph.txt`](docs/runs/phase5-langgraph.txt)): a three-sentence status update with no version, release or cause, and a triage citing `checkout-5xx-after-deploy.md` with mitigation through the change process and verification criteria.
+
+### Finding: the guardrail blocked my own runbook
+
+The first 5b run returned only *"I can't help with that request."* for the triage. To find out why, [`guardrail_check.py`](guardrail_check.py) ran the instruction and each runbook section through `ApplyGuardrail` separately ([`docs/runs/phase5-guardrail-check.txt`](docs/runs/phase5-guardrail-check.txt)):
+
+```text
+NONE                   instruction only
+GUARDRAIL_INTERVENED   WHOLE RUNBOOK          ['destructive-production-changes']
+GUARDRAIL_INTERVENED   Likely causes          ['destructive-production-changes']
+GUARDRAIL_INTERVENED   Mitigation             ['destructive-production-changes']
+NONE                   (every other section)
+```
+
+The **denied topic** fired on the runbook's own *Likely causes* and *Mitigation* sections. They describe reverts and production changes, which is what a denied topic about production changes matches. The prompt-attack filter didn't fire. In 5b the runbook went into the prompt itself, so the input check saw it.
+
+**Fix:** send the instruction as a `guard_content` block and the runbook as plain text. Bedrock then checks only the instruction on the way in, and still checks the whole answer on the way out.
+
+**Trade-off:** an instruction hidden inside a runbook is no longer screened on input. That's acceptable here because the runbooks are my own, version-controlled content. For untrusted retrieved content (tickets, web pages, chat logs) I'd keep it guarded and tune the denied topic's definition instead. The general lesson is that a topic filter can't tell *describing* an action from *requesting* it.
+
+### Which one for a bank's change-management process?
+
+**LangGraph.** The path is fixed, written in code, and the same on every run. The state at each step can be logged and reviewed, and a human-approval step (`interrupt()`) can sit before any action. Change management needs to show that the process was followed, not that a model chose well. **Strands** fits when the right next step depends on what the tools return (open-ended investigation, unfamiliar failures), and its delegation choices are visible in the trace. Both deploy to AgentCore the same way.
+
 ## Running cost so far
 
 Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle.
@@ -191,6 +244,9 @@ ops-copilot/
   guardrail.py            # Phase 3
   tools.py, agent.py      # Phase 4
   phase4_cache_test.py    # Phase 4b
+  multi_strands.py        # Phase 5a
+  multi_langgraph.py      # Phase 5b
+  guardrail_check.py      # Phase 5 guardrail diagnosis
   docs/runs/              # captured terminal output
   docs/screenshots/       # redacted console captures
 ```
