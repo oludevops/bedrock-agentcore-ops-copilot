@@ -1,6 +1,6 @@
 # Ops Copilot: production agents on Amazon Bedrock and AgentCore
 
-> **🚧 Work in progress (draft).** Phases 0–5 are done; Phase 6 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
+> **🚧 Work in progress (draft).** Phases 0–6 are done; Phase 7 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
 
 Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails and traces you can query in CloudWatch and Dynatrace.
 
@@ -16,8 +16,8 @@ I'm building it in phases. Each phase ends with a check I can verify and a recor
 | 3 | Bedrock Guardrails | ✅ Done |
 | 4 | Strands agent with tools, RAG and the guardrail, plus a prompt-caching experiment | ✅ Done |
 | 5 | Multi-agent: Strands vs LangGraph | ✅ Done |
-| 6 | Deploy to AgentCore Runtime | 🔄 In progress |
-| 7 | AgentCore Memory | ⬜ |
+| 6 | Deploy to AgentCore Runtime | ✅ Done |
+| 7 | AgentCore Memory | 🔄 In progress |
 | 8 | AgentCore Gateway and Cedar Policy | ⬜ |
 | 9 | Observability (CloudWatch, Dynatrace) and Evaluations | ⬜ |
 | — | Break-it drills and teardown | ⬜ |
@@ -37,7 +37,7 @@ flowchart LR
   A -. OTel spans .-> O[CloudWatch / Dynatrace]
 ```
 
-Built so far, running locally: the Strands agent with tools, Knowledge Base and Guardrail (Phases 1–4) and the multi-agent variants (Phase 5).
+Built so far: the Strands agent with tools, Knowledge Base and Guardrail (Phases 1–4), the multi-agent variants (Phase 5), and the agent deployed on AgentCore Runtime (Phase 6).
 
 ## Environment
 
@@ -229,9 +229,36 @@ The **denied topic** fired on the runbook's own *Likely causes* and *Mitigation*
 
 **LangGraph.** The path is fixed, written in code, and the same on every run. The state at each step can be logged and reviewed, and a human-approval step (`interrupt()`) can sit before any action. Change management needs to show that the process was followed, not that a model chose well. **Strands** fits when the right next step depends on what the tools return (open-ended investigation, unfamiliar failures), and its delegation choices are visible in the trace. Both deploy to AgentCore the same way.
 
+## Phase 6: deploy to AgentCore Runtime
+
+The Phase 4 agent now runs as a serverless service on **AgentCore Runtime**, where each session gets its own isolated microVM. The agent code didn't change. [`OpsCopilotRuntime/app/agent/main.py`](OpsCopilotRuntime/app/agent/main.py) wraps `build_agent()` in a `BedrockAgentCoreApp` entrypoint, which serves `/ping` and `/invocations`.
+
+**Tooling:** AgentCore CLI 1.8.0 (`npm install -g @aws/agentcore`), the `agent-python-minimal` template, and a CodeZip build, so there's no Docker or ECR. The CLI generates a CDK app, and `agentcore deploy` turns it into a CloudFormation stack.
+
+**Infrastructure as code** ([`OpsCopilotRuntime/agentcore/cdk/lib/cdk-stack.ts`](OpsCopilotRuntime/agentcore/cdk/lib/cdk-stack.ts)):
+
+- **Environment variables:** `MODEL_ID`, `KB_ID` and `GUARDRAIL_*` are read from the deploying shell when the stack is synthesized, so no IDs are hard-coded. If one is missing, synthesis stops with a clear message instead of deploying a broken agent.
+- **Least privilege:** the construct already grants model invocation. The stack adds exactly two permissions, `bedrock:Retrieve` on the one Knowledge Base and `bedrock:ApplyGuardrail` on the one guardrail, each scoped to its ARN.
+
+**Results:**
+
+- **Locally** (`agentcore dev`): `/ping` returned `Healthy`, and `/invocations` returned a full triage. The local server reports `"session": null` because no session header is sent.
+- **Deployed:** the first deploy succeeded. [`invoke_runtime.py`](invoke_runtime.py) calls `InvokeAgentRuntime` the way a real client would, with a unique 33+ character session ID, a 300-second read timeout and no retries. In a `finally` block it then calls `StopRuntimeSession`, so the microVM stops billing immediately instead of waiting for the idle timeout. The deployed answer ([`docs/runs/phase6-invoke.txt`](docs/runs/phase6-invoke.txt)) matched the local one in quality: v2.41.0 as the unconfirmed lead suspect, the SEV1 rule, read-only diagnosis commands, mitigation through the change process, and verification criteria, citing `checkout-5xx-after-deploy.md`.
+
+**Keeping the account ID out of a public repo.** The first deploy writes the account number into `agentcore/aws-targets.json` and `agentcore/.cli/deployed-state.json`, and the generated `.gitignore` deliberately *commits* the second file. I added both paths to `.gitignore`. The runtime ARN, which also contains the account number, lives only in the git-ignored `.env`. Every committed output and screenshot is checked for the 12-digit account number before pushing.
+
+**Side effects to know about:**
+
+- The first deploy **bootstrapped CDK** in the account: an S3 asset bucket and deployment roles. That costs a few cents of storage.
+- It also **turned on CloudWatch Transaction Search account-wide**, which sends trace spans to the `aws/spans` log group. That's useful for Phase 9, but it's an account-level change that I hadn't listed in advance, and span ingestion is billed by volume. I set 7-day retention on the new log groups, including `aws/spans`.
+
+**Cost:** a runtime bills only while a session is open. At rest, only code-bundle storage and logs remain.
+
+(Optional screenshot: `docs/screenshots/06-runtime.png`, the runtime page showing Ready.)
+
 ## Running cost so far
 
-Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle.
+Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle except cents of storage (S3, CDK assets, logs).
 
 ## Repo layout
 
@@ -247,6 +274,8 @@ ops-copilot/
   multi_strands.py        # Phase 5a
   multi_langgraph.py      # Phase 5b
   guardrail_check.py      # Phase 5 guardrail diagnosis
+  invoke_runtime.py       # Phase 6 client
+  OpsCopilotRuntime/      # Phase 6 AgentCore project (app/agent/, agentcore/cdk/)
   docs/runs/              # captured terminal output
   docs/screenshots/       # redacted console captures
 ```

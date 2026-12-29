@@ -1,0 +1,27 @@
+## Likely cause
+
+A release-related failure in **checkout v2.41.0** is the leading hypothesis—potentially bad configuration, a downstream contract mismatch, a new timeout, or resource throttling. The timing is suggestive, but logs and dependency checks are needed to confirm causation.
+
+## Evidence
+
+- Current checkout error rate: **12%**; p95 latency: **2,300 ms**.
+- **v2.41.0** was deployed **22 minutes ago** by `ci-bot`.
+- This matches the runbook pattern: 5xx errors above 5% within 30 minutes of deployment, accompanied by p95 latency above 2 seconds (`checkout-5xx-after-deploy.md`).
+- **Severity:** SEV1 applies if the error rate has exceeded 10% for more than 5 minutes on this revenue path; the duration is not yet confirmed.
+- **Missing evidence:** exact error onset, application logs, pod state, release config diff, and downstream health.
+
+## Next three steps
+
+1. **Confirm timing, severity, and pod health.** Compare error onset with the v2.41.0 rollout using `argocd app history <app-name>` and `kubectl rollout history deployment/checkout -n <namespace>`. Check pods for restarts or unhealthy states. If 12% errors have persisted over 5 minutes, raise to SEV1 and engage the incident commander.
+
+2. **Isolate release versus dependency failure.** Read recent checkout errors with:
+   `kubectl logs deployment/checkout -n <namespace> --since=30m | grep -iE "error|exception|timeout"`
+   Compare the release’s Git config diff with the previous revision, and check payments, inventory, and database latency/errors in tracing.
+
+3. **Mitigate through the change process.** If errors began with v2.41.0 and dependencies are healthy, request a revert to the previous Argo CD revision and confirm before acting. If a dependency is failing, engage that service’s on-call instead of reverting. Verify recovery: error rate below 1%, p95 within SLO for 15 minutes, and synthetic checkout passing. Escalate to checkout on-call if there is no mitigation within 15 minutes.
+
+Source: `checkout-5xx-after-deploy.md`.
+
+
+session: incident-6015eac0-dc25-4518-b69e-7522fb5d62db
+session stopped
