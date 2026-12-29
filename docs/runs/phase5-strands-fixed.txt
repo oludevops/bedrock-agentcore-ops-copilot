@@ -1,0 +1,32 @@
+
+Tool #1: get_service_health
+
+Tool #2: get_recent_deploys
+
+Tool #3: runbook_specialist
+
+Tool #4: comms_specialist
+## Triage
+
+**Likely cause:** The recent **checkout v2.41.0 deployment** is the leading suspect, potentially due to a release regression or configuration change. This is **not confirmed**; a downstream dependency failure remains possible.
+
+**Evidence:**
+- Checkout error rate is **12%**, with **p95 latency of 2,300 ms**.
+- **v2.41.0** was deployed by `ci-bot` **22 minutes ago**; it is the only deployment returned for the last two hours.
+- Missing: confirmation that degradation began after the deployment, plus pod, log, and dependency evidence.
+
+**Next three steps** — from `checkout-5xx-after-deploy.md`:
+1. **Confirm timing:** compare the error/latency onset with the deployment using `argocd app history <app-name>` or `kubectl rollout history deployment/<service> -n <namespace>`.
+2. **Check the new version:** inspect pod health and restarts with `kubectl get pods` and `kubectl describe pod`; review recent deployment logs for errors, exceptions, and timeouts.
+3. **Check dependencies and configuration:** inspect payments, inventory, and database latency/errors in tracing, and compare the v2.41.0 configuration diff with the previous release.
+
+## Status page update
+
+**Checkout is currently degraded.** Approximately 12% of checkout requests are returning errors, and the 95th-percentile response time is 2.3 seconds. Customers may experience delays or be unable to complete their purchases.
+
+We are actively investigating the errors and elevated response times, including the health of the affected systems and the services checkout relies on. No effective mitigation has been confirmed yet.
+
+We will provide the next update within 30 minutes, or sooner if the impact changes significantly.
+
+
+Triage agent usage: {'inputTokens': 1319, 'outputTokens': 1525, 'totalTokens': 4266, 'cacheReadInputTokens': 0, 'cacheWriteInputTokens': 1422}

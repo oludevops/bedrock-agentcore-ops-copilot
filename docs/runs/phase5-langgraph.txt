@@ -1,0 +1,47 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	gather(gather)
+	runbook(runbook)
+	comms(comms)
+	answer(answer)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> gather;
+	comms --> answer;
+	gather --> runbook;
+	runbook -.-> answer;
+	runbook -.-> comms;
+	answer --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+
+=== STATUS UPDATE ===
+ Some customers are experiencing errors or delays at checkout and may be unable to complete their purchases. We’re actively investigating the issue and working to restore normal checkout performance. We’ll provide the next update within 30 minutes.
+
+=== TRIAGE ===
+ ### Triage
+**Treat as SEV2 immediately.** If the 12% error rate has persisted for more than 5 minutes on checkout’s revenue path, **raise to SEV1 and engage the incident commander**.  
+*Runbook: `checkout-5xx-after-deploy.md`*
+
+**Likely cause:** A regression introduced by **v2.41.0**—such as bad configuration, a schema/contract mismatch, a timing-out dependency call, or reduced resource limits. The data supports a release-related cause but does not yet identify which one.
+
+**Evidence:**
+- Deployment occurred **22 minutes ago**, within the runbook’s 30-minute post-deploy symptom window.
+- Error rate is **12%**, above the 5% symptom threshold and the 10% SEV1 threshold.
+- p95 latency is **2300 ms**, above the 2-second symptom threshold.  
+*Runbook: `checkout-5xx-after-deploy.md`*
+
+### Next three steps
+1. **Confirm the deploy correlation and inspect the new pods.** Check Argo CD/rollout history, pod restarts/events, and logs from the last 30 minutes for errors, exceptions, and timeouts:
+   ```bash
+   argocd app history checkout
+   kubectl logs deployment/checkout -n <namespace> --since=30m | grep -iE "error|exception|timeout"
+   ```
+2. **Isolate release versus dependency failure.** Compare v2.41.0’s Git config diff with the previous revision and inspect payments, inventory, and database traces. If a downstream dependency is failing, engage its on-call and **do not revert checkout**.
+3. **Mitigate if onset matches the deploy.** Request a revert to the previous Argo CD revision through the change process, confirming the pre-approved standard-change path. Escalate to checkout on-call after 15 minutes without mitigation. Verify recovery by error rate below 1% and p95 below the SLO for 15 minutes, plus a passing synthetic checkout.  
+*Runbook: `checkout-5xx-after-deploy.md`*

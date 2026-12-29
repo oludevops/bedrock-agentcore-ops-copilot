@@ -36,5 +36,5 @@ def search_runbooks(query: str) -> list:
                      retrievalConfiguration={"managedSearchConfiguration": {"numberOfResults": 3}})
     return [{"file": x.get("location", {}).get("s3Location", {}).get("uri", "?").split("/")[-1],
              "score": round(x.get("score", 0), 3),
-             "text": x["content"]["text"][:1500]}
+             "text": x["content"]["text"][:3000]}
             for x in r["retrievalResults"]]

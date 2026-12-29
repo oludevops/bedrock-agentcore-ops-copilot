@@ -1,0 +1,44 @@
+
+Tool #1: get_service_health
+
+Tool #2: get_recent_deploys
+
+Tool #3: runbook_specialist
+
+Tool #4: runbook_specialist
+
+Tool #5: comms_specialist
+## Triage
+
+**Likely cause:** A regression in checkout **`v2.41.0`** is the leading hypothesis, but it is **not confirmed**. The release went out 22 minutes ago, within the runbook’s 30-minute post-deploy window. Possible mechanisms include bad configuration or feature flags, a downstream/database contract mismatch, a new dependency timeout, or resource-limit changes.
+
+**Evidence:**
+- Current error rate: **12%**.
+- Current p95 latency: **2,300 ms**, exceeding the runbook’s 2-second symptom threshold.
+- `v2.41.0` deployed 22 minutes ago by `ci-bot`.
+- These symptoms match `checkout-5xx-after-deploy.md`, although correlation with the deploy does not establish causation.
+
+**Severity:** Default to **SEV2**. Checkout is a revenue path and the current error rate exceeds 10%, but the duration above that threshold is unknown; escalate to **SEV1** if it has remained above 10% for more than five minutes.
+
+**Missing evidence:** Error onset and duration, whether the errors are specifically HTTP 5xx from the new version, pod health/restarts, application logs, dependency health, and the release diff.
+
+## Next three steps
+
+1. **Confirm timing and severity:** Compare error onset with the `v2.41.0` rollout and establish how long errors have exceeded 10%; escalate under the SEV1 rule if applicable.
+2. **Inspect the new version:** Check pod health and restart events, then review new-version logs for configuration, schema, timeout, and resource-related errors.
+3. **Check dependencies and the release change:** Examine payments, inventory, and database latency/errors alongside the `v2.41.0` configuration and code changes.
+
+All three steps come from **`checkout-5xx-after-deploy.md`**. Its retrieved text truncates during the dependency check, so the approved mitigation/rollback and verification steps are unavailable; those should be obtained from the full runbook before taking corrective action.
+
+## Status page draft
+
+**Checkout degraded — investigating**
+
+We are investigating elevated failures and increased latency affecting checkout. Customers may encounter failed or delayed checkout attempts.
+
+Engineers are reviewing service health, logs, downstream dependencies, and the timing of a recent software release. The release is being investigated as a possible contributor, but no cause has been confirmed.
+
+We will provide the next update within 15 minutes, or sooner if the impact changes.
+
+
+Triage agent usage: {'inputTokens': 394, 'outputTokens': 4265, 'totalTokens': 8314, 'cacheReadInputTokens': 1139, 'cacheWriteInputTokens': 2516}
