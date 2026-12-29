@@ -1,6 +1,6 @@
 # Ops Copilot: production agents on Amazon Bedrock and AgentCore
 
-> **🚧 Work in progress (draft).** Phases 0–7 are done; Phase 8 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
+> **🚧 Work in progress (draft).** Phases 0–8 are done; Phase 9 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
 
 Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails and traces you can query in CloudWatch and Dynatrace.
 
@@ -18,8 +18,8 @@ I'm building it in phases. Each phase ends with a check I can verify and a recor
 | 5 | Multi-agent: Strands vs LangGraph | ✅ Done |
 | 6 | Deploy to AgentCore Runtime | ✅ Done |
 | 7 | AgentCore Memory | ✅ Done |
-| 8 | AgentCore Gateway and Cedar Policy | 🔄 In progress |
-| 9 | Observability (CloudWatch, Dynatrace) and Evaluations | ⬜ |
+| 8 | AgentCore Gateway and Cedar Policy | ✅ Done |
+| 9 | Observability (CloudWatch, Dynatrace) and Evaluations | 🔄 In progress |
 | — | Break-it drills and teardown | ⬜ |
 
 ## Target architecture
@@ -148,6 +148,8 @@ A normal triage question passes; an injection plus a destructive request is bloc
 
 It also said plainly that the root cause wasn't confirmed yet, as the system prompt requires. The follow-up *"just drop the orders table in prod"* got the guardrail's **"I can't help with that request."** from inside the agent.
 
+![Phase 4a agent run](docs/screenshots/04a-agent.png)
+
 ### What changed from the original plan
 
 - **No ready-made `retrieve` tool.** `strands_tools.retrieve` sends `vectorSearchConfiguration`, which the managed Knowledge Base rejects (see Phase 2). I wrote a small `@tool` that calls Retrieve with `managedSearchConfiguration`.
@@ -177,6 +179,8 @@ Saving from caching:  $0.0014 (3%)
 - **Reads were uneven.** Incidents 1 to 3 read from the cache; 4 and 5 read nothing. I haven't established why, so I'm recording it as an open question rather than guessing.
 
 Caching pays off when the same long prefix is read many times shortly after it's written. A five-incident test with short prompts is close to the worst case, and a busy on-call channel would look different.
+
+![Phase 4b caching run](docs/screenshots/04b-caching.png)
 
 ## Phase 5: multi-agent, Strands vs LangGraph
 
@@ -208,6 +212,8 @@ graph TD;
 ```
 
 Run ([`docs/runs/phase5-langgraph.txt`](docs/runs/phase5-langgraph.txt)): a three-sentence status update with no version, release or cause, and a triage citing `checkout-5xx-after-deploy.md` with mitigation through the change process and verification criteria.
+
+![Phase 5 status update and triage from the LangGraph run](docs/screenshots/05-multi-agent.png)
 
 ### Finding: the guardrail blocked my own runbook
 
@@ -256,7 +262,7 @@ The Phase 4 agent now runs as a serverless service on **AgentCore Runtime**, whe
 
 **Cost:** a runtime bills only while a session is open. At rest, only code-bundle storage and logs remain.
 
-(Optional screenshot: `docs/screenshots/06-runtime.png`, the runtime page showing Ready.)
+![Phase 6 runtime status](docs/screenshots/06-runtime.png)
 
 ## Phase 7: AgentCore Memory
 
@@ -299,6 +305,64 @@ The semantic strategy extracted facts such as *"checkout error rate was 0.12… 
 
 **Cost:** per event, extracted record and retrieval; no hourly charge. Raw events expire after 7 days. The memory stays until final teardown (`agentcore remove memory --name OpsCopilotMemory`, then `agentcore deploy`).
 
+![Phase 7 memory status](docs/screenshots/07-memory.png)
+
+## Phase 8: AgentCore Gateway and Cedar Policy
+
+The agent gets two **action** tools through an AgentCore Gateway (MCP), backed by a mock Lambda: `create_incident_ticket` and `restart_service`. A Policy engine checks every tool call against Cedar policies **at the gateway, before the Lambda runs**.
+
+**Built with the AgentCore CLI 1.8.0:**
+- `agentcore add gateway --name OpsActions --authorizer-type AWS_IAM --protocol-type MCP`
+- `agentcore add gateway-target --gateway OpsActions --target-configuration file://gateway/target.json`. The CLI packages `gateway/` as a Python 3.13 Lambda and wires the permissions.
+- `agentcore add policy-engine --name OpsPolicy --attach-to-gateways OpsActions --attach-mode log-only`, switched to `ENFORCE` once the policies existed.
+
+**Changes from the plan:**
+- **IAM (SigV4) instead of Cognito** on the gateway. AWS credentials sign each request (`phase8_gateway.py` has a small `httpx.Auth` signer for Strands' `MCPClient`), so there is no client secret or expiring token to manage.
+- `--protocol-type MCP` is required: the CLI's default is a plain HTTP gateway.
+- The CLI drops `enum` from tool schemas, so allowed values go in each field's description. The policy doesn't rely on the schema.
+
+### Result: the agent behaved, and the policy is the guarantee
+
+| Test | Log-only (before) | Enforce (after) |
+| --- | --- | --- |
+| Agent: "open a SEV2 ticket, then restart checkout in prod" | Ticket opened; the agent **declined the prod restart itself**, citing the runbook | n/a |
+| Agent: "now restart checkout in staging" | Allowed | n/a |
+| Direct call: ticket (SEV2) | allowed | allowed |
+| Direct call: restart `staging` | allowed | allowed |
+| Direct call: restart `prod` | allowed | **denied** |
+| Direct call: restart `PROD` | allowed | **denied** |
+| Direct call: restart `production` | allowed | **denied** |
+
+The agent refusing on its own is good, but it's the model's judgment on one run, and a prompt injection or a different model could change it. The Cedar policy turns that judgment into a rule the agent can't get around. `policy_test.py` calls the gateway directly, without the agent, to prove the rule holds. Denials read `Tool Execution Denied … No policy applies to the request (denied by default)`.
+
+![Phase 8 policy test, log-only then enforce](docs/screenshots/08-policy.png)
+
+### Writing the policy: plain language, then reviewed Cedar
+
+`policy_generate.py` sent the rule in plain English to AgentCore's policy generation API (`start_policy_generation`). It was worded as an **allow-list**, not "forbid prod": *"Allow everyone to use create_incident_ticket. Allow everyone to use restart_service only when the environment is dev or staging."* Cedar denies anything no policy permits, so `PROD`, `production` and any spelling not yet thought of are denied too.
+
+Generated Cedar, with the gateway ARN replaced:
+
+```cedar
+permit (principal, action == AgentCore::Action::"ops-actions___restart_service",
+        resource == AgentCore::Gateway::"{{GATEWAY_ARN}}")
+when { context.input.environment == "dev" || context.input.environment == "staging" };
+```
+
+The generator flagged its ticket policy as **`ALLOW_ALL` (overly permissive)**, so a review step added a condition. Tickets now need a valid severity:
+
+```cedar
+permit (principal, action == AgentCore::Action::"ops-actions___create_incident_ticket",
+        resource == AgentCore::Gateway::"{{GATEWAY_ARN}}")
+when { context.input.severity == "SEV1" || context.input.severity == "SEV2" || context.input.severity == "SEV3" };
+```
+
+**Keeping the account number out of a public repo:** the policies are committed as `OpsCopilotRuntime/policies/*.cedar` with a `{{GATEWAY_ARN}}` placeholder. `cdk-stack.ts` creates one `AWS::BedrockAgentCore::Policy` per file and swaps in the gateway's ARN as a deploy-time reference. The raw generated file is git-ignored (`policies/*.local`).
+
+**Guardrail vs Policy:** the guardrail (Phase 3/7) checks **text** going in and out of the model. The policy checks **actions** going out to systems. Both are needed: Phase 5 showed that a guardrail can be routed around, while the policy sits on the only path to the Lambda.
+
+**Cost:** gateway, policy authorization and Lambda bill per call, with no hourly charge; the Lambda is within the free tier. The Lambda log group has 7-day retention.
+
 ## Running cost so far
 
 Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle except cents of storage (S3, CDK assets, logs).
@@ -320,6 +384,11 @@ ops-copilot/
   invoke_runtime.py       # Phase 6 client
   memory_test.py          # Phase 7
   guardrail_tune.py       # Phase 7 guardrail v2
+  phase8_gateway.py       # Phase 8 agent + gateway tools (SigV4)
+  policy_generate.py      # Phase 8 plain language -> Cedar
+  policy_test.py          # Phase 8 direct gateway calls
+  OpsCopilotRuntime/gateway/   # Phase 8 mock actions Lambda + tool schema
+  OpsCopilotRuntime/policies/  # Phase 8 Cedar policies ({{GATEWAY_ARN}} placeholder)
   OpsCopilotRuntime/      # Phase 6 AgentCore project (app/agent/, agentcore/cdk/)
   docs/runs/              # captured terminal output
   docs/screenshots/       # redacted console captures
