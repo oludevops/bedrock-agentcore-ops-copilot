@@ -1,0 +1,41 @@
+
+===== sam | 332 words =====
+## Likely cause
+
+A regression in **checkout `v2.41.0`** is the leading hypothesis, but it is not yet proven. The release’s timing matches the incident, and its symptoms fit the post-deploy 5xx pattern. Configuration, schema/contract, dependency-timeout, or resource-limit changes in the release remain possible.
+
+## Evidence
+
+- Checkout currently has a **12% error rate** and **2300 ms p95 latency**, exceeding the runbook’s warning thresholds of 5% errors and 2 seconds p95.
+- **`v2.41.0` was deployed by `ci-bot` 22 minutes ago**, within the runbook’s 30-minute post-deploy window.
+- Payments showed **0.4% errors and 950 ms p95**, so it does not show the same error signature, although its SLO is unknown.
+- **Missing evidence:** exact error-onset time, release logs/config diff, and dependency traces. The inventory health check returned “unknown service,” so an inventory or other downstream failure has **not** been ruled out.
+
+**Severity:** SEV2 by default. Because checkout is a revenue path, raise to **SEV1 if errors have exceeded 10% for more than 5 minutes**; that duration was not provided.
+
+## Next three steps
+
+1. **Confirm the release correlation and failure mechanism.** Compare error onset with the Argo CD/`v2.41.0` rollout, inspect new-pod health/restarts and the last 30 minutes of checkout logs, and compare the release’s config diff with the previous version. *(Runbook: `checkout-5xx-after-deploy.md`, Diagnosis 1–3 and 5.)*
+
+2. **Rule dependencies in or out.** Check traces for payments, inventory, and the database, obtaining valid inventory telemetry because its health result is missing. If a dependency is responsible, engage that service’s on-call rather than reverting checkout. *(Runbook: `checkout-5xx-after-deploy.md`, Diagnosis 4 and Mitigation.)*
+
+3. **Mitigate through the change process and verify.** If errors began with the release and dependencies are not implicated, request a revert to the previous Argo CD revision, confirming before acting. Verify recovery by **error rate below 1%, p95 below its SLO for 15 minutes, and a passing synthetic checkout**. Escalate to checkout on-call after 15 minutes without mitigation, and to the incident commander if SEV1 criteria are met. *(Runbook: `checkout-5xx-after-deploy.md`, Mitigation, Verification, and Escalation.)*
+
+
+/users/olu/preferences: 2 record(s)
+  - {"context":"On-call support for the checkout service during an incident or troubleshooting session this week","preference":"Answers kept under 150 words","categories":["response length","communication
+  - {"context":"On-call support for the checkout service during an incident or troubleshooting session this week","preference":"Read-only kubectl commands only","categories":["kubectl","command-line tools
+
+/users/olu/facts: 3 record(s)
+  - The user wants answers kept under 150 words.
+  - The user wants to be given only read-only kubectl commands.
+  - The user is on-call for checkout this week and asked the assistant to triage a checkout service that is throwing 5xx errors.
+
+/users/sam/preferences: 0 record(s)
+
+/users/sam/facts: 5 record(s)
+  - The checkout service error rate was 0.12 (12%) with p95 latency of 2300 ms, according to a service health check run during the user's triage request.
+  - The payments service had an error rate of 0.004 (0.4%) and p95 latency of 950 ms during the triage on 2026-12-29.
+  - The checkout service had a deployment of version v2.41.0 by ci-bot 22 minutes before the triage on 2026-12-29.
+  - User asked the assistant to triage checkout throwing 5xx errors.
+  - The inventory service health check returned an unknown service error during the triage on 2026-12-29.

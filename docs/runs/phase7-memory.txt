@@ -1,0 +1,29 @@
+
+===== olu | memory=True | 54 words =====
+Got it. For checkout incidents, I’ll:
+
+- Keep every response under 150 words.
+- Provide only read-only kubectl commands, such as `get`, `describe`, and `logs`.
+- Never propose destructive production commands.
+- Clearly flag missing evidence rather than guess.
+- Prioritize likely cause, supporting evidence, and the next three steps, citing the relevant runbook.
+
+...waiting for memory to extract the preference...
+...waiting for memory to extract the preference...
+...waiting for memory to extract the preference...
+...waiting for memory to extract the preference...
+waited 81 s
+
+===== olu | memory=True | 123 words =====
+**Likely cause:** A regression in checkout **v2.41.0**—configuration, downstream contract, dependency timeout, or resource limits. Logs are needed to isolate it.
+
+**Evidence:** Error rate is **12%**, with **p95 latency 2,300 ms**; v2.41.0 deployed **22 minutes ago**. This matches `checkout-5xx-after-deploy.md`. If errors exceed 10% for over 5 minutes on this revenue path, treat as **SEV1**.
+
+**Next three steps:**
+1. Confirm rollout and pod health:  
+   `kubectl rollout history deployment/checkout -n <namespace>`  
+   `kubectl get pods -n <namespace> -l app=checkout`
+2. Inspect recent errors:  
+   `kubectl logs deployment/checkout -n <namespace> --since=30m | grep -iE "error|exception|timeout"`
+3. Compare the release config diff and downstream traces. If errors align with the deploy and dependencies are healthy, request an Argo CD revert through the change process; do not mutate the cluster directly.
+

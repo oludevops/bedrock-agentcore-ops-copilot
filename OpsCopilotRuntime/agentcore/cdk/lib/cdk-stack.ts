@@ -34,7 +34,11 @@ export class AgentCoreStack extends Stack {
     }));
     agent.addToRolePolicy(new iam.PolicyStatement({
       actions: ['bedrock:ApplyGuardrail'],
-      resources: [`arn:${this.partition}:bedrock:${this.region}:${this.account}:guardrail/${need('GUARDRAIL_ID')}`],
+      resources: [`arn:${this.partition}:bedrock:${this.region}:${this.account}:guardrail/${need('GUARDRAIL_ID')}`,
+        // Standard tier can process text in these US Regions.
+        ...['us-east-1', 'us-east-2', 'us-west-2'].map(
+          (r) => `arn:${this.partition}:bedrock:${r}:${this.account}:guardrail-profile/us.guardrail.v1:0`),
+      ],
     }));
   }
 }
