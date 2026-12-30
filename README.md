@@ -4,14 +4,14 @@
 
 Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails, traces in CloudWatch and Dynatrace, and model-judged evaluations.
 
-I'm building it in phases. Each phase ends with a check I can verify and a record of what it cost.
+The project is built in phases. Each phase ends with a check I can verify and a record of what it cost.
 
 ## Progress
 
 | Phase | What it covers | Status |
 | --- | --- | --- |
 | 0 | Prerequisites, model access, cost controls | ✅ Done |
-| 1 | The agent loop by hand, using the Bedrock Converse API | ✅ Done |
+| 1 | The agent loop with no framework, using the Bedrock Converse API | ✅ Done |
 | 2 | Runbook Knowledge Base (RAG) | ✅ Done |
 | 3 | Bedrock Guardrails | ✅ Done |
 | 4 | Strands agent with tools, RAG and the guardrail, plus a prompt-caching experiment | ✅ Done |
@@ -56,11 +56,18 @@ I tested both models on the Phase 1 tool loop, and both passed. I chose **Amazon
 
 ## Phase 1: the agent loop with no framework
 
-[`phase1_converse.py`](phase1_converse.py) implements the tool-calling loop by hand, using Bedrock's Converse API. The model asks for a tool (`stopReason: tool_use`), the script runs it and sends back the results with matching `toolUseId`s, and the loop repeats until `end_turn`. Strands, LangGraph and AgentCore all automate this loop, so I wrote it once myself.
+An AI model can't run a tool itself. It can only ask for one, and a program has to run it. [`phase1_converse.py`](phase1_converse.py) shows how this works using only Bedrock's Converse API, with no agent framework:
+
+1. The script sends the question to the model, along with the list of tools it may use.
+2. If the model needs a tool, it stops and asks for it (`stopReason: tool_use`).
+3. The script runs the tool and sends the result back. Each result carries the `toolUseId` of the request it answers, so the model can match them up.
+4. Steps 2 and 3 repeat until the model has what it needs and gives its final answer (`stopReason: end_turn`).
+
+This loop is at the heart of every agent in this project. Frameworks such as Strands and LangGraph run it automatically, so seeing it once in plain code makes the later phases easier to follow.
 
 **Result:** asked *"Is checkout healthy? Compare it with search."*, Ergo requested both services **in parallel** in a single turn, then answered correctly: checkout's error rate was 120× higher and its latency 13× higher.
 
-**Observation:** input tokens grew from **137 to 281** between turns, because the Converse API is stateless and every call resends the whole conversation. That growth is the main cost driver in agents. Prompt caching (Phase 4) is how I plan to cut it, and I'll measure the saving.
+**Observation:** input tokens grew from **137 to 281** between turns, because the Converse API is stateless and every call resends the whole conversation. So every extra turn costs more than the one before. Phase 4b measured whether prompt caching offsets this. For this agent it saved only 3%, and output tokens turned out to be the bigger cost, at about two thirds of the bill.
 
 Hardening noted for later phases: cap the number of turns instead of using `while True`, dispatch tools through a name-to-function allow-list, and treat model-chosen tool arguments as untrusted input.
 
@@ -83,7 +90,7 @@ The query says "500s" and "release", and the runbook says "5xx" and "deploy". It
 
 ### What changed from the original plan
 
-I designed the lab around a classic Knowledge Base on S3 Vectors. By December 2026, the console's main path had become the **Managed Knowledge Base**, which made two changes:
+The lab was designed around a classic Knowledge Base on S3 Vectors. By December 2026, the console's main path had become the **Managed Knowledge Base**, which made two changes:
 
 1. **The console:** AWS now runs the vector store itself, so there's no vector-store choice to make. That also removes the expensive mistake of picking OpenSearch Serverless, which bills hourly. The form defaulted to **Marengo Embed 3.0**, a video, audio and image model. For text runbooks I switched to the managed embeddings model.
 2. **The API:** `Retrieve` rejected `vectorSearchConfiguration` with *"not supported for managed knowledge bases. Use managedSearchConfiguration instead."* Changing that one key fixed it. The KB's observability panel still shows the failed call as a 33% error rate across 3 calls.
@@ -98,7 +105,7 @@ I designed the lab around a classic Knowledge Base on S3 Vectors. By December 20
 | Parsing, managed embeddings, managed reranking | $0 | $0 |
 | Retrieve API | $1 per 1,000 calls | $0.001 per call |
 
-Nothing bills by the hour, so the KB stays up between sessions. With a managed KB, **each retrieval now costs money**, so from Phase 4 I'll track Retrieve calls per question alongside tokens.
+Nothing bills by the hour, so the KB stays up between sessions. With a managed KB, **each retrieval now costs money**, at $1 per 1,000 calls. In practice that's very little: in the Phase 9 Dynatrace run, 8 questions made 9 retrievals, or about $0.01 in total.
 
 ![Knowledge Base](docs/screenshots/02-knowledge-base.png)
 
@@ -152,7 +159,7 @@ It also said plainly that the root cause wasn't confirmed yet, as the system pro
 
 ### What changed from the original plan
 
-- **No ready-made `retrieve` tool.** `strands_tools.retrieve` sends `vectorSearchConfiguration`, which the managed Knowledge Base rejects (see Phase 2). I wrote a small `@tool` that calls Retrieve with `managedSearchConfiguration`.
+- **No ready-made `retrieve` tool.** `strands_tools.retrieve` sends `vectorSearchConfiguration`, which the managed Knowledge Base rejects (see Phase 2). A small custom `@tool`, `search_runbooks`, calls Retrieve with `managedSearchConfiguration` instead.
 - **No `temperature`.** Amazon Ergo 1.0 rejects the field (`This model doesn't support the temperature field`), so the model is built without it. Every later script leaves it out.
 - **Caching was already on.** The first run reported `cacheWriteInputTokens: 1158` with no caching configured. Ergo caches automatically on Bedrock once the repeated prefix (system prompt plus tool definitions) is long enough; Phase 1's shorter prompt stayed below that size. Phase 4b measures what this saves.
 
