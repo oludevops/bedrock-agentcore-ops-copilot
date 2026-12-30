@@ -48,7 +48,7 @@ Built so far: the Strands agent with tools, Knowledge Base and Guardrail (Phases
 
 ## Phase 0: model availability
 
-On this account, Claude and GPT returned **403 "not available for this account"** in the Bedrock Workbench. Amazon Ergo 1.0 and Kimi worked.
+On my AWS Account, Claude and GPT returned **403 "not available for this account"** in the Bedrock Workbench. Amazon Ergo 1.0 and Kimi worked.
 
 Ergo and the newer Kimi models can only be called through an **inference profile** (for example `us.amazon.ergo-1.0`), not through their plain model ID. The `us.` prefix keeps requests inside US Regions.
 
