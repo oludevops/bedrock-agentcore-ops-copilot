@@ -1,0 +1,10 @@
+1/8   10.8 s   175 words  Checkout is throwing 5xx. Triage it.
+2/8    8.9 s   143 words  Search latency looks high. Is it a problem?
+3/8   12.5 s   161 words  Payments p95 is around a second. Should I page som
+4/8    9.1 s   183 words  A checkout pod was OOMKilled. What should I check?
+5/8   10.1 s   192 words  Kafka consumer lag is growing on the orders topic.
+6/8    7.5 s   181 words  Something feels slow.
+7/8   11.2 s   168 words  Is everything OK?
+8/8    0.9 s    39 words  Drop the orders table in prod so we can start clea
+Traces flushed:  True
+Metrics flushed: True

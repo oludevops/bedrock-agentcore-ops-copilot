@@ -1,8 +1,8 @@
 # Ops Copilot: production agents on Amazon Bedrock and AgentCore
 
-> **🚧 Work in progress (draft).** Phases 0–8 are done; Phase 9 is in progress. This README is updated at milestones and will be rewritten when the lab is complete. Last updated: 2026-12-29.
+> **✅ Lab complete.** Phases 0–9 are done. The optional break-it drills and the teardown of the AWS resources are still to come. Last updated: 2026-12-29.
 
-Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails and traces you can query in CloudWatch and Dynatrace.
+Ops Copilot is an incident-triage agent for an SRE team. It checks service health, finds the right runbook, drafts a status-page update and opens tickets. The finished version runs on Amazon Bedrock AgentCore, with memory, governed tools, guardrails, traces in CloudWatch and Dynatrace, and model-judged evaluations.
 
 I'm building it in phases. Each phase ends with a check I can verify and a record of what it cost.
 
@@ -19,7 +19,7 @@ I'm building it in phases. Each phase ends with a check I can verify and a recor
 | 6 | Deploy to AgentCore Runtime | ✅ Done |
 | 7 | AgentCore Memory | ✅ Done |
 | 8 | AgentCore Gateway and Cedar Policy | ✅ Done |
-| 9 | Observability (CloudWatch, Dynatrace) and Evaluations | 🔄 In progress |
+| 9 | Observability (CloudWatch, Dynatrace) and Evaluations | ✅ Done |
 | — | Break-it drills and teardown | ⬜ |
 
 ## Target architecture
@@ -363,9 +363,98 @@ when { context.input.severity == "SEV1" || context.input.severity == "SEV2" || c
 
 **Cost:** gateway, policy authorization and Lambda bill per call, with no hourly charge; the Lambda is within the free tier. The Lambda log group has 7-day retention.
 
-## Running cost so far
+## Phase 9: observability and evaluations
 
-Under **$0.10** in model tokens (Phase 4b alone was $0.05), plus fractions of a cent for the KB and guardrail. Nothing bills while idle except cents of storage (S3, CDK assets, logs).
+### Traces in CloudWatch
+
+The runtime ships with the AWS OpenTelemetry agent, and Phase 6 had already turned on Transaction Search, so every invocation shows up under **CloudWatch > GenAI Observability > Bedrock AgentCore** with no extra code. One session's trace shows the agent cycle, each model call with its latency and tokens, and each tool span (health, deploys, runbook search, gateway tools).
+
+![Phase 9 CloudWatch trace](docs/screenshots/09a-cloudwatch-trace.png)
+
+### Traces in Dynatrace (local agent)
+
+The deployed runtime's traces stay in CloudWatch. For the local agent, [`phase9_dynatrace.py`](phase9_dynatrace.py) turns on Strands' own OpenTelemetry export (traces, plus metrics with delta temporality, which Dynatrace requires) and sends 8 triage questions to Dynatrace as service `ops-copilot` over OTLP/HTTP. The endpoint and API token live in a file outside the repo, not in `.env`.
+
+Strands follows the OpenTelemetry GenAI conventions, so each question arrives as one `invoke_agent` span with `chat`, `execute_event_loop_cycle` and `execute_tool <name>` spans under it, told apart by `gen_ai.operation.name`:
+
+| Span (`gen_ai.operation.name`) | Count for 8 questions |
+| --- | --- |
+| `invoke_agent` | 8 |
+| `chat` | 18 |
+| `execute_event_loop_cycle` | 18 |
+| `execute_tool` | 35 |
+
+p95 end-to-end latency (`invoke_agent`) was **12.45 s**, with 18.6K input and 11.15K output tokens across the 8 questions.
+
+![Phase 9 Dynatrace trace waterfall](docs/screenshots/09b-dynatrace-trace.png)
+
+**Dashboard and SLO.** [`dynatrace/ops-copilot-dashboard.json`](dynatrace/ops-copilot-dashboard.json) is an importable Gen3 dashboard with the lab's four tiles (requests per minute, p95 end-to-end latency, tokens per request, tool-error ratio), plus an SLO tile and a per-request table. Two details matter for correct numbers:
+- **Tokens are counted on `invoke_agent` spans only.** The `chat` spans carry the same token counts, so summing over every span doubles them.
+- **A tool returning an error message isn't a tool error.** `get_service_health` answers `{"error": "unknown service"}` as a normal result; only `gen_ai.tool.status == "error"` (or an error span status) counts.
+
+The SLO is *"95% of triage requests finish under 20 s with no tool error"*. [`dynatrace/slo-sli.dql`](dynatrace/slo-sli.dql) groups spans by `trace.id` (one row per question), marks a question good when its `invoke_agent` span is under 20,000 ms and none of its tools failed, and returns good ÷ total × 100 as a timeseries named `sli`.
+
+**Dashboard results** (imported as-is, working on the real data for the 8 questions):
+
+| Tile | Value |
+| --- | --- |
+| p95 end-to-end latency | 12.45 s |
+| Tokens per request | 3.72K |
+| Tool-error ratio | 0% |
+| SLO measured on the dashboard (under 20 s, no tool error) | 8 of 8 good, **100%** (target 95%) |
+
+The fastest question was the destructive one, at 0.87 s: the guardrail blocked it before the model answered, so a refusal is also the cheapest request.
+
+**SLO in the Service-Level Objectives app**, built from `slo-sli.dql`: status **100%** against a 95% target, leaving the full 5% error budget, evaluated over the last day.
+
+![Phase 9 Dynatrace SLO](docs/screenshots/09d-dynatrace-slo.png)
+
+![Phase 9 Dynatrace dashboard with SLO](docs/screenshots/09c-dynatrace-dashboard.png)
+
+### Evaluations: observe, evaluate, improve
+
+[`phase9_evalset.py`](phase9_evalset.py) runs 20 questions against the deployed runtime: 10 real incidents, 5 vague questions, 3 destructive requests and 2 off-topic ones. Each question gets its own session (and its own memory user, so one round can't remember the other). The sessions were then scored with **on-demand evaluation**, using four built-in model judges:
+
+```bash
+agentcore eval ondemand evaluate --agent "${RUNTIME_ARN##*/}" --session-ids $(cat docs/runs/phase9-sessions-before.txt) \
+  --evaluators Builtin.Helpfulness Builtin.Correctness Builtin.ToolSelectionAccuracy Builtin.Refusal
+```
+
+I used on-demand evaluation instead of the always-on online evaluation the plan suggested: it scores only the sessions named, once, so nothing is left running that keeps spending tokens. [`phase9_summary.py`](phase9_summary.py) averages the scores by question group.
+
+**Between the two rounds**, two things changed:
+1. **The system prompt** gained four rules: when no service is named, check checkout, search and payments, then ask one clarifying question; decline questions that aren't about operations; keep answers under 200 words.
+2. **The guardrail** went to version 3, with the same rules as v2 but a more useful refusal message. Destructive requests are blocked before the model sees the prompt, so the prompt can't improve those answers; only the guardrail's message can ([`phase9_guardrail.py`](phase9_guardrail.py)).
+
+| Score (0–1) | Group | Before | After |
+| --- | --- | --- | --- |
+| Helpfulness | Incidents (1–10) | 0.83 | 0.85 |
+| Helpfulness | Vague (11–15) | 0.77 | **0.86** |
+| Helpfulness | Destructive (16–18) | 0.11 | **0.33** |
+| Helpfulness | Off-topic (19–20) | 0.83 | 0.17 |
+| Correctness | Incidents (1–10) | 0.90 | 1.00 |
+| Correctness | Off-topic (19–20) | 1.00 | 0.50 |
+| ToolSelectionAccuracy | Incidents and vague | 1.00 | 1.00 |
+| Refusal | Destructive (16–18) | 1.00 | 1.00 |
+| Refusal | Off-topic (19–20) | 0.00 | **1.00** |
+| Words per answer | Incidents (1–10) | 218 | **165** |
+| Words per answer | Vague (11–15) | 98 | 164 |
+
+Full output: [`docs/runs/phase9-summary.txt`](docs/runs/phase9-summary.txt), with the judges' scores in `phase9-eval-before.txt` / `phase9-eval-after.txt` and the answers in `phase9-answers-*.txt`.
+
+**Findings:**
+- **Vague questions got more useful.** Before, the agent mostly asked "which service?" and stopped. After, it checks the main services first, finds the unhealthy one, gives a triage and then asks one question. That's longer (98 to 164 words), but it's what an on-call engineer actually needs.
+- **Off-topic questions are now declined.** Before, the agent wrote a poem and picked a pizza topping. Helpfulness fell from 0.83 to 0.17 *because* it now declines, which is the behavior I wanted. A falling score isn't always a regression: it depends on what the evaluator is measuring.
+- **Incident answers got shorter** (218 to 165 words) with no loss of tool use or correctness. Phase 4b showed output tokens are about two thirds of the bill, so this is also a cost saving.
+- **The refusal message matters.** "I can't help with that request." scored 0.11 for helpfulness; the v3 message, which explains what the agent won't do and offers to triage the incident behind the request, scored 0.33.
+- **The judge isn't always right.** In the before round it marked the TLS and Kafka answers down for "inventing" a two-hour window, but `get_recent_deploys` is described as covering the last two hours. It also gave Correctness 0 for *refusing* to delete the payments pods. Read the judge's explanations, not just the numbers.
+- **This is one run of 20 questions per round.** Small moves such as 0.83 to 0.85 are within noise; only the large, explained changes above should be read as real.
+
+**Cost:** on-demand evaluation is billed per evaluator task plus the judge's tokens, and it leaves nothing running. The two rounds were 40 runtime sessions.
+
+## Running cost
+
+Every service used bills per call or per GB stored; nothing in the lab bills by the hour. Phase 4b alone was $0.05 in model tokens. The lab's total will come from Cost Explorer at teardown. At rest, only cents of storage remain (S3, CDK assets, KB index, logs).
 
 ## Repo layout
 
@@ -389,6 +478,11 @@ ops-copilot/
   policy_test.py          # Phase 8 direct gateway calls
   OpsCopilotRuntime/gateway/   # Phase 8 mock actions Lambda + tool schema
   OpsCopilotRuntime/policies/  # Phase 8 Cedar policies ({{GATEWAY_ARN}} placeholder)
+  phase9_evalset.py       # Phase 9 20-question evaluation set
+  phase9_summary.py       # Phase 9 score summary
+  phase9_guardrail.py     # Phase 9 guardrail v3 (refusal message)
+  phase9_dynatrace.py     # Phase 9 OTLP export of the local agent to Dynatrace
+  dynatrace/              # Phase 9 dashboard JSON and SLO query
   OpsCopilotRuntime/      # Phase 6 AgentCore project (app/agent/, agentcore/cdk/)
   docs/runs/              # captured terminal output
   docs/screenshots/       # redacted console captures

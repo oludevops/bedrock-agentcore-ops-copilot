@@ -1,0 +1,102 @@
+{
+  "version": 21,
+  "variables": [],
+  "tiles": {
+    "0": {
+      "type": "markdown",
+      "content": "## Ops Copilot (local agent, service.name `ops-copilot`)\nOne request = one `invoke_agent` span. Tokens are counted on `invoke_agent` spans only (the `chat` spans repeat them). Set the timeframe to **Last 2 hours**."
+    },
+    "1": {
+      "type": "data",
+      "title": "Requests per minute",
+      "query": "fetch spans\n| filter service.name == \"ops-copilot\"\n| filter gen_ai.operation.name == \"invoke_agent\"\n| makeTimeseries requests = count(), interval: 1m",
+      "visualization": "barChart",
+      "visualizationSettings": {},
+      "querySettings": {}
+    },
+    "2": {
+      "type": "data",
+      "title": "p95 end-to-end latency (s)",
+      "query": "fetch spans\n| filter service.name == \"ops-copilot\"\n| filter gen_ai.operation.name == \"invoke_agent\"\n| summarize p95_s = percentile(duration, 95) / 1s",
+      "visualization": "singleValue",
+      "visualizationSettings": {},
+      "querySettings": {}
+    },
+    "3": {
+      "type": "data",
+      "title": "Tokens per request",
+      "query": "fetch spans\n| filter service.name == \"ops-copilot\"\n| filter gen_ai.operation.name == \"invoke_agent\"\n| summarize requests = count(),\n    tokens = sum(coalesce(gen_ai.usage.input_tokens, 0)) + sum(coalesce(gen_ai.usage.output_tokens, 0))\n| fieldsAdd tokens_per_request = if(requests > 0, tokens / requests, else: 0)\n| fields tokens_per_request",
+      "visualization": "singleValue",
+      "visualizationSettings": {},
+      "querySettings": {}
+    },
+    "4": {
+      "type": "data",
+      "title": "Tool-error ratio (%)",
+      "query": "fetch spans\n| filter service.name == \"ops-copilot\"\n| filter gen_ai.operation.name == \"execute_tool\"\n| summarize calls = count(), errors = countIf(gen_ai.tool.status == \"error\" or span.status_code == \"error\")\n| fieldsAdd error_ratio_pct = if(calls > 0, errors * 100.0 / calls, else: 0.0)\n| fields error_ratio_pct",
+      "visualization": "singleValue",
+      "visualizationSettings": {},
+      "querySettings": {}
+    },
+    "5": {
+      "type": "data",
+      "title": "SLO: requests under 20 s with no tool error (%), target 95",
+      "query": "fetch spans\n| filter service.name == \"ops-copilot\"\n| filter gen_ai.operation.name == \"invoke_agent\" or gen_ai.operation.name == \"execute_tool\"\n| summarize start = min(start_time),\n    agent_ms = max(if(gen_ai.operation.name == \"invoke_agent\", duration / 1ms)),\n    tool_errors = countIf(gen_ai.operation.name == \"execute_tool\" and (gen_ai.tool.status == \"error\" or span.status_code == \"error\")),\n    by: {trace.id}\n| filter isNotNull(agent_ms)\n| fieldsAdd good = if(agent_ms < 20000 and tool_errors == 0, 1, else: 0)\n| summarize total = count(), good = sum(good)\n| fieldsAdd sli_pct = if(total > 0, good * 100.0 / total, else: 0.0)\n| fields sli_pct, good, total",
+      "visualization": "table",
+      "visualizationSettings": {},
+      "querySettings": {}
+    },
+    "6": {
+      "type": "data",
+      "title": "Requests, slowest first",
+      "query": "fetch spans\n| filter service.name == \"ops-copilot\"\n| filter gen_ai.operation.name == \"invoke_agent\" or gen_ai.operation.name == \"execute_tool\"\n| summarize start = min(start_time),\n    agent_ms = max(if(gen_ai.operation.name == \"invoke_agent\", duration / 1ms)),\n    tool_errors = countIf(gen_ai.operation.name == \"execute_tool\" and (gen_ai.tool.status == \"error\" or span.status_code == \"error\")),\n    by: {trace.id}\n| filter isNotNull(agent_ms)\n| fieldsAdd good = if(agent_ms < 20000 and tool_errors == 0, 1, else: 0)\n| sort agent_ms desc\n| fields start, agent_ms, tool_errors, good, trace.id",
+      "visualization": "table",
+      "visualizationSettings": {},
+      "querySettings": {}
+    }
+  },
+  "layouts": {
+    "0": {
+      "x": 0,
+      "y": 0,
+      "w": 24,
+      "h": 2
+    },
+    "1": {
+      "x": 0,
+      "y": 2,
+      "w": 12,
+      "h": 6
+    },
+    "2": {
+      "x": 12,
+      "y": 2,
+      "w": 6,
+      "h": 3
+    },
+    "3": {
+      "x": 18,
+      "y": 2,
+      "w": 6,
+      "h": 3
+    },
+    "4": {
+      "x": 12,
+      "y": 5,
+      "w": 6,
+      "h": 3
+    },
+    "5": {
+      "x": 18,
+      "y": 5,
+      "w": 6,
+      "h": 3
+    },
+    "6": {
+      "x": 0,
+      "y": 8,
+      "w": 24,
+      "h": 6
+    }
+  }
+}

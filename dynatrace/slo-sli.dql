@@ -1,0 +1,12 @@
+fetch spans
+| filter service.name == "ops-copilot"
+| filter gen_ai.operation.name == "invoke_agent" or gen_ai.operation.name == "execute_tool"
+| summarize start = min(start_time),
+    agent_ms = max(if(gen_ai.operation.name == "invoke_agent", duration / 1ms)),
+    tool_errors = countIf(gen_ai.operation.name == "execute_tool" and (gen_ai.tool.status == "error" or span.status_code == "error")),
+    by: {trace.id}
+| filter isNotNull(agent_ms)
+| fieldsAdd good = if(agent_ms < 20000 and tool_errors == 0, 1, else: 0)
+| makeTimeseries total = count(), good = sum(good), time: start, interval: 10m
+| fieldsAdd sli = good[] / total[] * 100
+| fields timeframe, interval, sli
